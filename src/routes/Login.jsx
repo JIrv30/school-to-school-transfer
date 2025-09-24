@@ -47,7 +47,7 @@ export default function Login() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: window.location.origin, // send user back to your app root after OAuth
+          redirectTo: `${window.location.origin}/transfer/review`, // send user back to your app root after OAuth
           queryParams: { prompt: "select_account" },
         },
       });

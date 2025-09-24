@@ -149,7 +149,7 @@ export default function NewTransferForm() {
               <CheckIcon className="mt-0.5 h-5 w-5" />
               <div>
                 <p className="font-medium">Request submitted</p>
-                <p className="text-sm opacity-90">Reference ID: {submittedId}</p>
+                {/* <p className="text-sm opacity-90">Reference ID: {submittedId}</p> */}
                 {isAfter4pmNow && (
                   <p className="mt-1 text-sm opacity-90">Submitted after 4:00pm — it may be actioned next school day.</p>
                 )}
