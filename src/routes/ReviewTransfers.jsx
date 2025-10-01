@@ -29,6 +29,7 @@ export default function ReviewTransfers() {
   const [responseNotes, setResponseNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
+  const [pendingCount, setPendingCount] = useState(0);
 
   // Prefill responding school from the signed-in user's metadata, if present
   useEffect(() => {
@@ -55,6 +56,13 @@ export default function ReviewTransfers() {
       const { data, error } = await q;
       if (error) throw error;
       setRows(Array.isArray(data) ? data : []);
+
+      // Always fetch count of pending to show in status pill
+      const { count } = await supabase
+        .from("school_to_school_transfer")
+        .select("*", { count: "exact", head: true })
+        .eq("status", "pending");
+      setPendingCount(count || 0);
     } catch (err) {
       setError(err && err.message ? err.message : "Failed to load transfers.");
     } finally {
@@ -76,6 +84,22 @@ export default function ReviewTransfers() {
       (r.school_requesting && r.school_requesting.toLowerCase().includes(q))
     ));
   }, [rows, query]);
+
+  // Group for "Tomorrow" vs previous days, used for Pending and Accepted tabs
+  const tomorrowStr = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return d.toISOString().slice(0, 10);
+  }, []);
+  const tomorrowGroup = useMemo(
+    () => filtered.filter((r) => r.date_of_transfer === tomorrowStr),
+    [filtered, tomorrowStr]
+  );
+  const previousGroup = useMemo(
+    () => filtered.filter((r) => r.date_of_transfer !== tomorrowStr),
+    [filtered, tomorrowStr]
+  );
+  const [showPrevious, setShowPrevious] = useState(false);
 
   function openDrawer(row) {
     setActive(row);
@@ -166,7 +190,7 @@ export default function ReviewTransfers() {
             <div className="inline-flex w-full items-center gap-1 rounded-2xl border border-slate-200 bg-white/70 p-1 shadow-sm backdrop-blur">
               {[
                 { key: "all", label: "All" },
-                { key: "pending", label: "Pending" },
+                { key: "pending", label: `Pending${pendingCount > 0 ? ` (${pendingCount})` : ""}` },
                 { key: "accepted", label: "Accepted" },
                 { key: "rejected", label: "Rejected" },
               ].map((opt) => (
@@ -239,35 +263,120 @@ export default function ReviewTransfers() {
           ) : filtered.length === 0 ? (
             <EmptyState onRefresh={fetchRows} />
           ) : (
-            filtered.map((r) => (
-              <article key={r.id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)}`}>
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
-                      <StatusBadge status={r.status} />
-                      {submittedAfter4pm(r.created_at) && (
-                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
-                      )}
-                    </div>
-                    <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
-                    {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
-                    {r.parent_name || r.parent_phone || r.parent_email ? (
-                      <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
-                    ) : null}
-                    {r.date_time_accepted && r.status === "accepted" && (
-                      <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
+            // For Pending and Accepted, show Tomorrow first, then collapsible previous
+            (statusFilter === "pending" || statusFilter === "accepted") ? (
+              <>
+                {tomorrowGroup.length > 0 && (
+                  <div className="space-y-4">
+                    <h2 className="text-lg font-semibold text-slate-700">Tomorrow’s Transfers</h2>
+                    {tomorrowGroup.map((r) => (
+                      <article key={r.id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)}`}>
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
+                              <StatusBadge status={r.status} />
+                              {submittedAfter4pm(r.created_at) && (
+                                <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
+                              )}
+                            </div>
+                            <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
+                            {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
+                            {r.parent_name || r.parent_phone || r.parent_email ? (
+                              <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
+                            ) : null}
+                            {r.date_time_accepted && r.status === "accepted" && (
+                              <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
+                              <EyeIcon className="h-4 w-4" /> View
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                {previousGroup.length > 0 && (
+                  <div className="mt-6">
+                    <button
+                      onClick={() => setShowPrevious(!showPrevious)}
+                      className="text-sm font-medium text-slate-600 hover:text-slate-900"
+                    >
+                      {showPrevious ? "Hide previous days" : `Show previous days (${previousGroup.length})`}
+                    </button>
+                    {showPrevious && (
+                      <div className="mt-3 space-y-4">
+                        {previousGroup.map((r) => (
+                          <article key={r.id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)}`}>
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
+                                  <StatusBadge status={r.status} />
+                                  {submittedAfter4pm(r.created_at) && (
+                                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
+                                  )}
+                                </div>
+                                <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
+                                {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
+                                {r.parent_name || r.parent_phone || r.parent_email ? (
+                                  <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
+                                ) : null}
+                                {r.date_time_accepted && r.status === "accepted" && (
+                                  <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
+                                  <EyeIcon className="h-4 w-4" /> View
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
                     )}
                   </div>
+                )}
+              </>
+            ) : (
+              // Default rendering for All/Rejected
+              filtered.map((r) => (
+                <article key={r.id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)}`}>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
+                        <StatusBadge status={r.status} />
+                        {submittedAfter4pm(r.created_at) && (
+                          <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
+                        )}
+                      </div>
+                      <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
+                      {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
+                      {r.parent_name || r.parent_phone || r.parent_email ? (
+                        <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
+                      ) : null}
+                      {r.date_time_accepted && r.status === "accepted" && (
+                        <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
+                      )}
+                    </div>
 
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
-                      <EyeIcon className="h-4 w-4" /> View
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
+                        <EyeIcon className="h-4 w-4" /> View
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))
+                </article>
+              ))
+            )
           )}
         </div>
       </main>

@@ -19,6 +19,8 @@ export default function NewTransferForm() {
     parent_name: "",
     parent_phone: "",
     parent_email: "",
+    fsm: false,
+    reasonable_adjustments: "",
   });
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -82,6 +84,8 @@ export default function NewTransferForm() {
         parent_name: form.parent_name.trim() || null,
         parent_phone: form.parent_phone.trim() || null,
         parent_email: form.parent_email.trim() || null,
+        fsm: form.fsm,
+        reasonable_adjustments: form.reasonable_adjustments.trim()|| null,
         status: "pending",
       };
 
@@ -103,6 +107,8 @@ export default function NewTransferForm() {
         parent_name: "",
         parent_phone: "",
         parent_email: "",
+        fsm: false,
+        reasonable_adjustments: "",
       }));
       setErrors({});
     } catch (err) {
@@ -212,6 +218,42 @@ export default function NewTransferForm() {
                 <input id="parent_email" type="email" inputMode="email" className={inputBase} placeholder="name@example.com" value={form.parent_email} onChange={(e) => setForm((f) => ({ ...f, parent_email: e.target.value }))} />
                 {errors.parent_email && (<p className="text-sm text-rose-600">{errors.parent_email}</p>)}
               </div>
+            </div>
+
+            {/* ✅ FSM Checkbox */}
+            <div className="sm:col-span-2 flex items-center gap-3">
+              <input
+                id="fsm"
+                type="checkbox"
+                checked={form.fsm}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, fsm: e.target.checked }))
+                }
+                className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900/40"
+              />
+              <label htmlFor="fsm" className={labelBase + " !mb-0"}>
+                Eligible for Free School Meals (FSM)
+              </label>
+            </div>
+
+            {/* ✅ Reasonable Adjustments */}
+            <div className="sm:col-span-2">
+              <label className={labelBase} htmlFor="reasonable_adjustments">
+                Reasonable adjustments (optional)
+              </label>
+              <textarea
+                id="reasonable_adjustments"
+                rows={3}
+                className={inputBase + " resize-y"}
+                placeholder="e.g., additional learning support, quiet space, 1:1 assistance"
+                value={form.reasonable_adjustments}
+                onChange={(e) =>
+                  setForm((f) => ({
+                    ...f,
+                    reasonable_adjustments: e.target.value,
+                  }))
+                }
+              />
             </div>
 
             <div className="sm:col-span-2">
