@@ -31,8 +31,9 @@ export default function NewTransferForm() {
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       const schoolFromMeta = data.user && data.user.user_metadata && data.user.user_metadata.school_name;
-      if (schoolFromMeta && !form.school_requesting) {
-        setForm((f) => ({ ...f, school_requesting: String(schoolFromMeta) }));
+      if (!form.school_requesting) {
+        const canonical = canonicalSchoolName(schoolFromMeta);
+        if (canonical) setForm((f) => ({ ...f, school_requesting: canonical }));
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -122,6 +123,10 @@ export default function NewTransferForm() {
     "block w-full rounded-2xl border border-slate-300/70 bg-white/70 px-4 py-3 text-slate-900 placeholder-slate-400 shadow-sm outline-none backdrop-blur transition focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10";
   const labelBase = "mb-2 block text-sm font-medium text-slate-700";
   const fieldWrap = "space-y-2";
+  const schoolOptions = [
+    "KGA Brune Park",
+    "KGA Bay House",
+  ];
 
   return (
     <div className="min-h-[100svh] w-full bg-gradient-to-b from-slate-50 to-slate-100 text-slate-900 antialiased">
@@ -198,7 +203,17 @@ export default function NewTransferForm() {
 
             <div className={fieldWrap}>
               <label className={labelBase} htmlFor="school_requesting">Requesting school</label>
-              <input id="school_requesting" type="text" className={inputBase} placeholder="e.g., King’s Academy Brune Park" value={form.school_requesting} onChange={(e) => setForm((f) => ({ ...f, school_requesting: e.target.value }))} />
+              <select
+                id="school_requesting"
+                className={inputBase}
+                value={form.school_requesting}
+                onChange={(e) => setForm((f) => ({ ...f, school_requesting: e.target.value }))}
+              >
+                <option value="">Select a school</option>
+                {schoolOptions.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
               {errors.school_requesting && (<p className="text-sm text-rose-600">{errors.school_requesting}</p>)}
             </div>
 
@@ -274,6 +289,15 @@ export default function NewTransferForm() {
       </main>
     </div>
   );
+}
+
+// Map arbitrary school metadata to one of the two allowed options
+function canonicalSchoolName(name) {
+  const t = (name || "").toLowerCase();
+  if (!t) return "";
+  if (t.includes("brune")) return "KGA Brune Park";
+  if (t.includes("bay") && t.includes("house")) return "KGA Bay House";
+  return "";
 }
 
 // --- Icons ---
