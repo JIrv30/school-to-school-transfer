@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {supabase} from '../lib/supabase'
+import { WORKFLOW_STAGE } from "../lib/workflow";
 
 /**
  * NewTransferForm.jsx — v2
  * ------------------------------------------------------------
  * Adds parent contact fields (parent_name, parent_phone, parent_email)
- * and writes `status: "pending"` on insert. Shows a live warning
+ * and writes the initial workflow state on insert. Shows a live warning
  * if submitting after 4pm (local time).
  */
 
@@ -88,6 +89,7 @@ export default function NewTransferForm() {
         fsm: form.fsm,
         reasonable_adjustments: form.reasonable_adjustments.trim()|| null,
         status: "pending",
+        workflow_stage: WORKFLOW_STAGE.SUBMITTED,
       };
 
       const { data, error } = await supabase

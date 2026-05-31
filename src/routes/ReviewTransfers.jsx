@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import {
+  buildAttendedUpdate,
+  buildStatusUpdate,
+  buildSuccessfulUpdate,
+  deriveWorkflowStage,
+} from "../lib/workflow";
 
 const RESPONDING_SCHOOL_OPTIONS = ["KGA Brune Park", "KGA Bay House"];
 
@@ -8,17 +15,18 @@ const RESPONDING_SCHOOL_OPTIONS = ["KGA Brune Park", "KGA Bay House"];
  * ------------------------------------------------------------
  * Adds:
  *  - status badge + colour (pending/accepted/rejected)
- *  - Accept (sets status=accepted) and Reject (status=rejected)
+ *  - Accept/reject decisions plus workflow stage syncing for webhooks
  *  - Filters: year group, date range, search
  *  - Submitted-after-4pm badge using created_at
  */
 
-export default function ReviewTransfers() {
+export default function ReviewTransfers({ mode = "operations" }) {
+  const isAnalysisMode = mode === "analysis";
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const [statusFilter, setStatusFilter] = useState("pending"); // "all" | "pending" | "accepted" | "rejected"
+  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "pending" | "accepted" | "rejected"
   const [yearFilter, setYearFilter] = useState(""); // "" for all, or 1..13
   const [schoolFilter, setSchoolFilter] = useState(""); // "" for all, or specific school_requesting
   const [startDate, setStartDate] = useState(""); // YYYY-MM-DD
@@ -43,6 +51,12 @@ export default function ReviewTransfers() {
   const [attendedError, setAttendedError] = useState(null);
   const [successfulSaving, setSuccessfulSaving] = useState(false);
   const [successfulError, setSuccessfulError] = useState(null);
+  const [successComment, setSuccessComment] = useState("");
+  const [successCommentSaving, setSuccessCommentSaving] = useState(false);
+
+  const yesterdayStr = useMemo(() => getLocalDateKey(-1), []);
+  const todayStr = useMemo(() => getLocalDateKey(0), []);
+  const tomorrowStr = useMemo(() => getLocalDateKey(1), []);
 
   // Prefill responding school from the signed-in user's metadata, if present
   useEffect(() => {
@@ -59,14 +73,18 @@ export default function ReviewTransfers() {
     try {
       let q = supabase
         .from("school_to_school_transfer")
-        .select("id, created_at, student_name, student_yg, date_of_transfer, school_requesting, notes, date_time_accepted, accepting_school, response_notes, status, parent_name, parent_phone, parent_email, attended, successful")
+        .select("id, created_at, student_name, student_yg, date_of_transfer, school_requesting, notes, date_time_accepted, date_time_attended, date_time_successful, accepting_school, response_notes, status, workflow_stage, parent_name, parent_phone, parent_email, attended, successful, success_comment")
         .order("created_at", { ascending: false });
 
       if (statusFilter !== "all") q = q.eq("status", statusFilter);
       if (yearFilter) q = q.eq("student_yg", Number(yearFilter));
       if (schoolFilter) q = q.eq("school_requesting", schoolFilter);
-      if (startDate) q = q.gte("date_of_transfer", startDate);
-      if (endDate) q = q.lte("date_of_transfer", endDate);
+      if (isAnalysisMode) {
+        if (startDate) q = q.gte("date_of_transfer", startDate);
+        if (endDate) q = q.lte("date_of_transfer", endDate);
+      } else {
+        q = q.gte("date_of_transfer", yesterdayStr).lte("date_of_transfer", tomorrowStr);
+      }
 
       const { data, error } = await q;
       if (error) throw error;
@@ -88,7 +106,7 @@ export default function ReviewTransfers() {
   useEffect(() => {
     fetchRows();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, yearFilter, schoolFilter, startDate, endDate]);
+  }, [statusFilter, yearFilter, schoolFilter, startDate, endDate, isAnalysisMode, yesterdayStr, tomorrowStr]);
 
   // Derived search filter (client‑side)
   const filtered = useMemo(() => {
@@ -100,37 +118,32 @@ export default function ReviewTransfers() {
     ));
   }, [rows, query]);
 
-  // Group for "Tomorrow" vs previous days, used for Pending and Accepted tabs
-  const todayStr = useMemo(() => {
-    const d = new Date();
-    return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString().slice(0, 10);
-  }, []);
-  const tomorrowStr = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().slice(0, 10);
-  }, []);
+  // Group by transfer day for operational review
   const todayGroup = useMemo(
     () => filtered.filter((r) => r.date_of_transfer === todayStr),
     [filtered, todayStr]
+  );
+  const yesterdayGroup = useMemo(
+    () => filtered.filter((r) => r.date_of_transfer === yesterdayStr),
+    [filtered, yesterdayStr]
   );
   const tomorrowGroup = useMemo(
     () => filtered.filter((r) => r.date_of_transfer === tomorrowStr),
     [filtered, tomorrowStr]
   );
-  const previousGroup = useMemo(
-    () => filtered.filter((r) => r.date_of_transfer !== tomorrowStr),
-    [filtered, tomorrowStr]
+  const boardSections = useMemo(
+    () => [
+      { id: "today", label: "Today", tone: "emerald", date: todayStr, rows: todayGroup },
+      { id: "tomorrow", label: "Tomorrow", tone: "amber", date: tomorrowStr, rows: tomorrowGroup },
+      { id: "yesterday", label: "Yesterday", tone: "slate", date: yesterdayStr, rows: yesterdayGroup },
+    ],
+    [todayStr, tomorrowStr, yesterdayStr, todayGroup, tomorrowGroup, yesterdayGroup]
   );
-  const previousGroupExcludingToday = useMemo(
-    () => previousGroup.filter((r) => r.date_of_transfer !== todayStr),
-    [previousGroup, todayStr]
-  );
-  const [showPrevious, setShowPrevious] = useState(false);
 
   function openDrawer(row) {
     setActive(row);
     setResponseNotes(row.response_notes || "");
+    setSuccessComment(row.success_comment || "");
     const canonical = canonicalRespondingSchool(row.accepting_school);
     setRespondingSchool((prev) => prev || canonical || "");
     setSaveError(null);
@@ -144,6 +157,7 @@ export default function ReviewTransfers() {
     setAttendedError(null);
     setSuccessfulSaving(false);
     setSuccessfulError(null);
+    setSuccessCommentSaving(false);
     setDrawerOpen(true);
   }
 
@@ -161,6 +175,8 @@ export default function ReviewTransfers() {
     setAttendedError(null);
     setSuccessfulSaving(false);
     setSuccessfulError(null);
+    setSuccessCommentSaving(false);
+    setSuccessComment("");
   }
 
   async function handleAccept() {
@@ -186,13 +202,8 @@ export default function ReviewTransfers() {
       const update = {
         accepting_school: school,
         response_notes: (responseNotes || "").trim() || null,
-        status: targetStatus,
+        ...buildStatusUpdate(targetStatus),
       };
-      if (targetStatus === "accepted") {
-        update.date_time_accepted = new Date().toISOString();
-      } else {
-        update.date_time_accepted = null;
-      }
 
       const { error } = await supabase
         .from("school_to_school_transfer")
@@ -303,19 +314,22 @@ export default function ReviewTransfers() {
     setAttendedError(null);
     setAttendedSaving(true);
     const currentId = active.id;
+    const optimisticUpdate = buildAttendedUpdate(active, nextValue);
     const previousValue = active.attended;
-    setActive((prev) => (prev ? { ...prev, attended: nextValue } : prev));
-    setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, attended: nextValue } : r)));
+    const previousStage = active.workflow_stage;
+    const previousAttendedAt = active.date_time_attended;
+    setActive((prev) => (prev ? { ...prev, ...optimisticUpdate } : prev));
+    setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, ...optimisticUpdate } : r)));
     try {
       const { error } = await supabase
         .from("school_to_school_transfer")
-        .update({ attended: nextValue })
+        .update(optimisticUpdate)
         .eq("id", currentId);
 
       if (error) throw error;
     } catch (err) {
-      setActive((prev) => (prev ? { ...prev, attended: previousValue ?? null } : prev));
-      setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, attended: previousValue ?? null } : r)));
+      setActive((prev) => (prev ? { ...prev, attended: previousValue ?? null, workflow_stage: previousStage ?? null, date_time_attended: previousAttendedAt ?? null } : prev));
+      setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, attended: previousValue ?? null, workflow_stage: previousStage ?? null, date_time_attended: previousAttendedAt ?? null } : r)));
       setAttendedError(err && err.message ? err.message : "Could not update attendance.");
     } finally {
       setAttendedSaving(false);
@@ -327,22 +341,57 @@ export default function ReviewTransfers() {
     setSuccessfulError(null);
     setSuccessfulSaving(true);
     const currentId = active.id;
+    const optimisticUpdate = buildSuccessfulUpdate(active, nextValue);
     const previousValue = active.successful;
-    setActive((prev) => (prev ? { ...prev, successful: nextValue } : prev));
-    setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, successful: nextValue } : r)));
+    const previousStage = active.workflow_stage;
+    const previousSuccessfulAt = active.date_time_successful;
+    setActive((prev) => (prev ? { ...prev, ...optimisticUpdate } : prev));
+    setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, ...optimisticUpdate } : r)));
     try {
       const { error } = await supabase
         .from("school_to_school_transfer")
-        .update({ successful: nextValue })
+        .update(optimisticUpdate)
         .eq("id", currentId);
 
       if (error) throw error;
     } catch (err) {
-      setActive((prev) => (prev ? { ...prev, successful: previousValue ?? null } : prev));
-      setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, successful: previousValue ?? null } : r)));
+      setActive((prev) => (prev ? { ...prev, successful: previousValue ?? null, workflow_stage: previousStage ?? null, date_time_successful: previousSuccessfulAt ?? null } : prev));
+      setRows((prev) => prev.map((r) => (r.id === currentId ? { ...r, successful: previousValue ?? null, workflow_stage: previousStage ?? null, date_time_successful: previousSuccessfulAt ?? null } : r)));
       setSuccessfulError(err && err.message ? err.message : "Could not update outcome.");
     } finally {
       setSuccessfulSaving(false);
+    }
+  }
+
+  async function handleSuccessCommentSave() {
+    if (!active) return;
+
+    setSuccessfulError(null);
+    setSuccessCommentSaving(true);
+    const currentId = active.id;
+    const nextComment = (successComment || "").trim();
+    const previousComment = active.success_comment || "";
+
+    setActive((prev) => (prev ? { ...prev, success_comment: nextComment || null } : prev));
+    setRows((prev) =>
+      prev.map((r) => (r.id === currentId ? { ...r, success_comment: nextComment || null } : r))
+    );
+
+    try {
+      const { error } = await supabase
+        .from("school_to_school_transfer")
+        .update({ success_comment: nextComment || null })
+        .eq("id", currentId);
+
+      if (error) throw error;
+    } catch (err) {
+      setActive((prev) => (prev ? { ...prev, success_comment: previousComment || null } : prev));
+      setRows((prev) =>
+        prev.map((r) => (r.id === currentId ? { ...r, success_comment: previousComment || null } : r))
+      );
+      setSuccessfulError(err && err.message ? err.message : "Could not save outcome notes.");
+    } finally {
+      setSuccessCommentSaving(false);
     }
   }
 
@@ -351,19 +400,36 @@ export default function ReviewTransfers() {
       <div className="pointer-events-none fixed inset-x-0 top-0 h-24 bg-gradient-to-b from-white/80 to-transparent" />
 
       <main className="mx-auto max-w-6xl px-6 py-10 sm:py-16">
-        <header className="mb-6 space-y-2 sm:mb-8">
+        <header className="mb-6 space-y-3 sm:mb-8">
           <div className="inline-flex items-center gap-3 rounded-full border border-slate-200 bg-white/70 px-3 py-1.5 shadow-sm backdrop-blur">
-            <InboxIcon className="h-4 w-4" />
-            <span className="text-[13px] font-semibold tracking-tight text-slate-700">Review Transfer Requests</span>
+            {isAnalysisMode ? <ChartIcon className="h-4 w-4" /> : <InboxIcon className="h-4 w-4" />}
+            <span className="text-[13px] font-semibold tracking-tight text-slate-700">
+              {isAnalysisMode ? "Transfer Analysis" : "Daily Review"}
+            </span>
           </div>
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Inbox</h1>
-          <p className="max-w-prose text-slate-600">Browse requests and accept or reject those you can accommodate.</p>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="space-y-2">
+              <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+                {isAnalysisMode ? "Analysis" : "Review"}
+              </h1>
+              <p className="max-w-2xl text-slate-600">
+                {isAnalysisMode
+                  ? "Use broader filters to review historic requests, search for students, and inspect transfer outcomes."
+                  : "This board only shows yesterday, today, and tomorrow so staff can work the active register without the full historical volume getting in the way."}
+              </p>
+            </div>
+            <Link
+              to={isAnalysisMode ? "/transfer/review" : "/transfer/analysis"}
+              className="inline-flex items-center gap-2 self-start rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50"
+            >
+              {isAnalysisMode ? <InboxIcon className="h-4 w-4" /> : <ChartIcon className="h-4 w-4" />}
+              {isAnalysisMode ? "Back to review" : "Open analysis"}
+            </Link>
+          </div>
         </header>
 
-        {/* Controls */}
         <div className="mb-4 grid grid-cols-1 gap-3 sm:mb-6 sm:grid-cols-12 sm:items-end">
-          {/* Status */}
-          <div className="sm:col-span-4">
+          <div className={isAnalysisMode ? "sm:col-span-4" : "sm:col-span-5"}>
             <label className="mb-2 block text-sm font-medium text-slate-700">Status</label>
             <div className="inline-flex w-full items-center gap-1 rounded-2xl border border-slate-200 bg-white/70 p-1 shadow-sm backdrop-blur">
               {[
@@ -385,32 +451,35 @@ export default function ReviewTransfers() {
             </div>
           </div>
 
-          {/* Year group */}
-          <div className="sm:col-span-2">
-            <label className="mb-2 block text-sm font-medium text-slate-700">Year group</label>
-            <select
-              value={yearFilter}
-              onChange={(e) => setYearFilter(e.target.value)}
-              className="w-full rounded-2xl border border-slate-300/70 bg-white/70 px-3 py-2.5 text-sm shadow-sm outline-none focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10"
-            >
-              <option value="">All</option>
-              {Array.from({ length: 13 }, (_, i) => i + 1).map((n) => (
-                <option key={n} value={n}>Y{n}</option>
-              ))}
-            </select>
-          </div>
+          {isAnalysisMode && (
+            <div className="sm:col-span-2">
+              <label className="mb-2 block text-sm font-medium text-slate-700">Year group</label>
+              <select
+                value={yearFilter}
+                onChange={(e) => setYearFilter(e.target.value)}
+                className="w-full rounded-2xl border border-slate-300/70 bg-white/70 px-3 py-2.5 text-sm shadow-sm outline-none focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10"
+              >
+                <option value="">All</option>
+                {Array.from({ length: 13 }, (_, i) => i + 1).map((n) => (
+                  <option key={n} value={n}>Y{n}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          {/* Date range */}
-          <div className="sm:col-span-3">
-            <label className="mb-2 block text-sm font-medium text-slate-700">Date from</label>
-            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full rounded-2xl border border-slate-300/70 bg-white/70 px-3 py-2.5 text-sm shadow-sm outline-none focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10" />
-          </div>
-          <div className="sm:col-span-3">
-            <label className="mb-2 block text-sm font-medium text-slate-700">Date to</label>
-            <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full rounded-2xl border border-slate-300/70 bg-white/70 px-3 py-2.5 text-sm shadow-sm outline-none focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10" />
-          </div>
+          {isAnalysisMode && (
+            <>
+              <div className="sm:col-span-3">
+                <label className="mb-2 block text-sm font-medium text-slate-700">Date from</label>
+                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full rounded-2xl border border-slate-300/70 bg-white/70 px-3 py-2.5 text-sm shadow-sm outline-none focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10" />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-2 block text-sm font-medium text-slate-700">Date to</label>
+                <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full rounded-2xl border border-slate-300/70 bg-white/70 px-3 py-2.5 text-sm shadow-sm outline-none focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10" />
+              </div>
+            </>
+          )}
 
-          {/* School filter */}
           <div className="sm:col-span-12">
             <label className="mb-2 block text-sm font-medium text-slate-700">School</label>
             <div className="inline-flex w-full flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-white/70 p-1 shadow-sm backdrop-blur">
@@ -432,51 +501,40 @@ export default function ReviewTransfers() {
             </div>
           </div>
 
-          {/* Search */}
-          <div className="sm:col-span-12">
-            <div className="relative w-full">
-              <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                className="w-full rounded-2xl border border-slate-300/70 bg-white/70 py-2.5 pl-9 pr-3 text-sm outline-none shadow-sm placeholder-slate-400 focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10"
-                placeholder="Search by student or requesting school…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
+          {isAnalysisMode && (
+            <div className="sm:col-span-12">
+              <div className="relative w-full">
+                <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  className="w-full rounded-2xl border border-slate-300/70 bg-white/70 py-2.5 pl-9 pr-3 text-sm outline-none shadow-sm placeholder-slate-400 focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10"
+                  placeholder="Search by student or requesting school…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Today emphasis banner (Accepted) */}
-        {statusFilter === "accepted" && todayGroup.length > 0 && (
-          <div className="mb-6 rounded-3xl border border-emerald-300 bg-emerald-50/80 p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-semibold tracking-tight text-emerald-900">Today</p>
-                <p className="text-sm text-emerald-800">
-                  {todayGroup.length} transfer{todayGroup.length > 1 ? "s" : ""} happening today ({formatDate(todayStr)})
-                </p>
-              </div>
-              <a href="#today" className="rounded-xl border border-emerald-300 bg-emerald-100 px-3 py-1.5 text-sm font-semibold text-emerald-900 shadow-sm">
-                Jump
+        {!isAnalysisMode && (
+          <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
+            {boardSections.map((section) => (
+              <a
+                key={section.id}
+                href={`#${section.id}`}
+                className={`rounded-3xl border p-4 shadow-sm transition hover:-translate-y-0.5 ${
+                  section.tone === "emerald"
+                    ? "border-emerald-200 bg-emerald-50/80"
+                    : section.tone === "amber"
+                      ? "border-amber-200 bg-amber-50/80"
+                      : "border-slate-200 bg-white/80"
+                }`}
+              >
+                <p className="text-sm font-semibold text-slate-900">{section.label}</p>
+                <p className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">{section.rows.length}</p>
+                <p className="mt-1 text-sm text-slate-600">{formatDate(section.date)}</p>
               </a>
-            </div>
-          </div>
-        )}
-
-        {/* Tomorrow emphasis banner */}
-        {(statusFilter === "pending" || statusFilter === "accepted") && tomorrowGroup.length > 0 && !(statusFilter === "accepted" && todayGroup.length > 0) && (
-          <div className="mb-6 rounded-3xl border border-amber-300 bg-amber-50/80 p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-semibold tracking-tight text-amber-900">Tomorrow</p>
-                <p className="text-sm text-amber-800">
-                  {tomorrowGroup.length} transfer{tomorrowGroup.length > 1 ? "s" : ""} scheduled for {formatDate(tomorrowStr)}
-                </p>
-              </div>
-              <a href="#tomorrow" className="rounded-xl border border-amber-300 bg-amber-100 px-3 py-1.5 text-sm font-semibold text-amber-900 shadow-sm">
-                Jump
-              </a>
-            </div>
+            ))}
           </div>
         )}
 
@@ -495,166 +553,30 @@ export default function ReviewTransfers() {
           {loading ? (
             <SkeletonCard />
           ) : filtered.length === 0 ? (
-            <EmptyState onRefresh={fetchRows} />
+            <EmptyState
+              onRefresh={fetchRows}
+              message={
+                isAnalysisMode
+                  ? "No transfer requests match your filters."
+                  : "No transfers for yesterday, today, or tomorrow match the current filters."
+              }
+            />
           ) : (
-            // For Pending and Accepted, show Today (accepted only), Tomorrow, then collapsible previous
-            (statusFilter === "pending" || statusFilter === "accepted") ? (
-              <>
-                {statusFilter === "accepted" && todayGroup.length > 0 && (
-                  <div id="today" className="space-y-4">
-                    <h2 className="text-lg font-semibold text-slate-700">Today’s Transfers</h2>
-                    {todayGroup.map((r) => (
-                      <article
-                        key={r.id}
-                        className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)} ring-1 ring-emerald-200 border-l-4 border-l-emerald-500`}
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
-                              <StatusBadge status={r.status} />
-                              <span className="rounded-full border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-900">Today</span>
-                              {submittedAfter4pm(r.created_at) && (
-                                <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
-                              )}
-                            </div>
-                            <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
-                            {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
-                              {r.parent_name || r.parent_phone || r.parent_email ? (
-                                <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
-                              ) : null}
-                              <p className="text-xs text-slate-500">Registration: {describeAttended(r.attended)} · Outcome: {describeSuccessful(r.successful)}</p>
-                              {r.date_time_accepted && r.status === "accepted" && (
-                                <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
-                              )}
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
-                              <EyeIcon className="h-4 w-4" /> View
-                            </button>
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
-                {tomorrowGroup.length > 0 && (
-                  <div id="tomorrow" className="space-y-4">
-                    <h2 className="text-lg font-semibold text-slate-700">Tomorrow’s Transfers</h2>
-                    {tomorrowGroup.map((r) => (
-                      <article
-                        key={r.id}
-                        className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)} ring-1 ring-amber-200 border-l-4 border-l-amber-400`}
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
-                              <StatusBadge status={r.status} />
-                              <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900">Tomorrow</span>
-                              {submittedAfter4pm(r.created_at) && (
-                                <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
-                              )}
-                            </div>
-                            <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
-                            {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
-                            {r.parent_name || r.parent_phone || r.parent_email ? (
-                              <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
-                            ) : null}
-                            <p className="text-xs text-slate-500">Registration: {describeAttended(r.attended)} · Outcome: {describeSuccessful(r.successful)}</p>
-                            {r.date_time_accepted && r.status === "accepted" && (
-                              <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
-                              <EyeIcon className="h-4 w-4" /> View
-                            </button>
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
-
-                {(statusFilter === "accepted" ? previousGroupExcludingToday.length : previousGroup.length) > 0 && (
-                  <div className="mt-6">
-                    <button
-                      onClick={() => setShowPrevious(!showPrevious)}
-                      className="text-sm font-medium text-slate-600 hover:text-slate-900"
-                    >
-                      {showPrevious ? "Hide previous days" : `Show previous days (${statusFilter === "accepted" ? previousGroupExcludingToday.length : previousGroup.length})`}
-                    </button>
-                    {showPrevious && (
-                      <div className="mt-3 space-y-4">
-                        {(statusFilter === "accepted" ? previousGroupExcludingToday : previousGroup).map((r) => (
-                          <article key={r.id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)}`}>
-                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                              <div className="space-y-1">
-                                <div className="flex items-center gap-2">
-                                  <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
-                                  <StatusBadge status={r.status} />
-                                  {submittedAfter4pm(r.created_at) && (
-                                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
-                                  )}
-                                </div>
-                                <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
-                                {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
-                              {r.parent_name || r.parent_phone || r.parent_email ? (
-                                <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
-                              ) : null}
-                              <p className="text-xs text-slate-500">Registration: {describeAttended(r.attended)} · Outcome: {describeSuccessful(r.successful)}</p>
-                              {r.date_time_accepted && r.status === "accepted" && (
-                                <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
-                              )}
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
-                                  <EyeIcon className="h-4 w-4" /> View
-                                </button>
-                              </div>
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : (
-              // Default rendering for All/Rejected
+            isAnalysisMode ? (
               filtered.map((r) => (
-                <article key={r.id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(r.status)}`}>
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-lg font-semibold tracking-tight">{r.student_name} <span className="text-slate-400">• Y{r.student_yg}</span></h3>
-                        <StatusBadge status={r.status} />
-                        {submittedAfter4pm(r.created_at) && (
-                          <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">after 16:00</span>
-                        )}
-                      </div>
-                      <p className="text-sm text-slate-600">Requesting: <span className="font-medium text-slate-800">{r.school_requesting}</span> · Transfer date: {formatDate(r.date_of_transfer)}</p>
-                      {r.notes && (<p className="text-sm text-slate-600 line-clamp-2">{r.notes}</p>)}
-                    {r.parent_name || r.parent_phone || r.parent_email ? (
-                      <p className="text-xs text-slate-500">Parent: {r.parent_name || "—"} {r.parent_phone ? `• ${r.parent_phone}` : ""} {r.parent_email ? `• ${r.parent_email}` : ""}</p>
-                    ) : null}
-                    <p className="text-xs text-slate-500">Registration: {describeAttended(r.attended)} · Outcome: {describeSuccessful(r.successful)}</p>
-                    {r.date_time_accepted && r.status === "accepted" && (
-                      <p className="text-xs text-emerald-700">Accepted by {r.accepting_school} on {formatDateTime(r.date_time_accepted)}</p>
-                    )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button onClick={() => openDrawer(r)} className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]">
-                        <EyeIcon className="h-4 w-4" /> View
-                      </button>
-                    </div>
-                  </div>
-                </article>
+                <TransferCard key={r.id} row={r} onOpen={openDrawer} />
+              ))
+            ) : (
+              boardSections.map((section) => (
+                <TransferSection
+                  key={section.id}
+                  id={section.id}
+                  title={section.label}
+                  dateLabel={formatDate(section.date)}
+                  rows={section.rows}
+                  tone={section.tone}
+                  onOpen={openDrawer}
+                />
               ))
             )
           )}
@@ -850,51 +772,123 @@ export default function ReviewTransfers() {
             )}
 
             <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 shadow-sm shadow-slate-900/5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-700">Registration mark</p>
-                  <p className="text-xs text-slate-500">Share attendance and outcome with other reviewers.</p>
-                </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-700">Registration</p>
+                <p className="text-xs text-slate-500">Take the register using a present check mark or an O code for not present.</p>
               </div>
-              <div className="mt-4 space-y-3">
-                <label className={`flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white/80 px-4 py-3 shadow-sm ${attendedSaving ? "opacity-70" : ""}`}>
+              <div className="mt-4 rounded-2xl border border-slate-200 bg-white/80 p-4 shadow-sm">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <p className="text-sm font-medium text-slate-700">Attended</p>
+                    <p className="text-sm font-medium text-slate-700">Attendance mark</p>
                     <p className="text-xs text-slate-500">{describeAttended(active.attended)}</p>
                   </div>
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900/40"
-                    checked={Boolean(active.attended)}
-                    onChange={(e) => handleAttendedToggle(e.target.checked)}
-                    disabled={attendedSaving || deleting || saving || editSaving}
-                  />
-                </label>
-                {attendedError && (
-                  <p className="text-xs text-rose-600">{attendedError}</p>
-                )}
-
-                <label className={`flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white/80 px-4 py-3 shadow-sm ${successfulSaving ? "opacity-70" : ""}`}>
-                  <div>
-                    <p className="text-sm font-medium text-slate-700">Successful</p>
-                    <p className="text-xs text-slate-500">{describeSuccessful(active.successful)}</p>
+                  <div className={`grid grid-cols-2 gap-2 ${attendedSaving ? "opacity-70" : ""}`}>
+                    <button
+                      type="button"
+                      onClick={() => handleAttendedToggle(true)}
+                      disabled={attendedSaving || deleting || saving || editSaving}
+                      className={`rounded-2xl border px-4 py-3 text-sm font-semibold shadow-sm transition ${
+                        active.attended === true
+                          ? "border-emerald-300 bg-emerald-100 text-emerald-900"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      ✓ Present
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAttendedToggle(false)}
+                      disabled={attendedSaving || deleting || saving || editSaving}
+                      className={`rounded-2xl border px-4 py-3 text-sm font-semibold shadow-sm transition ${
+                        active.attended === false
+                          ? "border-amber-300 bg-amber-100 text-amber-900"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      O Not present
+                    </button>
                   </div>
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900/40"
-                    checked={Boolean(active.successful)}
-                    onChange={(e) => handleSuccessfulToggle(e.target.checked)}
-                    disabled={successfulSaving || deleting || saving || editSaving}
-                  />
-                </label>
-                {successfulError && (
-                  <p className="text-xs text-rose-600">{successfulError}</p>
+                </div>
+                {attendedError && (
+                  <p className="mt-3 text-xs text-rose-600">{attendedError}</p>
                 )}
               </div>
-              <p className="mt-3 text-xs text-slate-500">Marking these fields updates the shared record and triggers any downstream alerts.</p>
+
+              <div className="mt-4 rounded-2xl border border-slate-200 bg-white/80 p-4 shadow-sm">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-slate-700">Success</p>
+                    <p className="text-xs text-slate-500">{describeSuccessful(active.successful)}</p>
+                  </div>
+                  <div className={`grid grid-cols-2 gap-2 ${successfulSaving ? "opacity-70" : ""}`}>
+                    <button
+                      type="button"
+                      onClick={() => handleSuccessfulToggle(true)}
+                      disabled={successfulSaving || deleting || saving || editSaving}
+                      className={`rounded-2xl border px-4 py-3 text-sm font-semibold shadow-sm transition ${
+                        active.successful === true
+                          ? "border-emerald-300 bg-emerald-100 text-emerald-900"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      ✓ Successful
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSuccessfulToggle(false)}
+                      disabled={successfulSaving || deleting || saving || editSaving}
+                      className={`rounded-2xl border px-4 py-3 text-sm font-semibold shadow-sm transition ${
+                        active.successful === false
+                          ? "border-amber-300 bg-amber-100 text-amber-900"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      O Not successful
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 ${successCommentSaving ? "opacity-70" : ""}`}>
+                  <div className="flex items-start gap-3">
+                    <InfoIcon className="mt-0.5 h-5 w-5 text-slate-500" />
+                    <div className="min-w-0 flex-1">
+                      <label className="mb-2 block text-sm font-medium text-slate-700">Outcome information</label>
+                      <textarea
+                        value={successComment}
+                        onChange={(e) => setSuccessComment(e.target.value)}
+                        rows={4}
+                        placeholder="Add notes about why the transfer was or was not successful."
+                        disabled={successCommentSaving || deleting || saving || editSaving}
+                        className="block w-full resize-y rounded-2xl border border-slate-300/70 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 shadow-sm outline-none transition focus:border-slate-900/40 focus:ring-4 focus:ring-slate-900/10 disabled:opacity-60"
+                      />
+                      <div className="mt-3 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleSuccessCommentSave}
+                          disabled={successCommentSaving || deleting || saving || editSaving}
+                          className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
+                        >
+                          {successCommentSaving ? <SpinnerIcon className="h-4 w-4 animate-spin" /> : null}
+                          {successCommentSaving ? "Saving…" : "Save outcome notes"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {successfulError && (
+                  <p className="mt-3 text-xs text-rose-600">{successfulError}</p>
+                )}
+              </div>
+              <p className="mt-3 text-xs text-slate-500">These marks and notes are saved to the shared record for staff reviewing the student.</p>
             </section>
 
             <hr className="my-6 border-slate-200" />
+
+            <section className="mb-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 shadow-sm shadow-slate-900/5">
+              <p className="text-sm text-slate-500">Workflow stage</p>
+              <p className="mt-1 text-[15px] font-medium text-slate-800">{formatWorkflowStage(active)}</p>
+            </section>
 
             {active.status === "accepted" ? (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-emerald-800">
@@ -967,15 +961,100 @@ function SkeletonCard() {
   );
 }
 
-function EmptyState({ onRefresh }) {
+function EmptyState({ onRefresh, message = "No transfer requests match your filters." }) {
   return (
     <div className="rounded-3xl border border-slate-200/80 bg-white/70 p-10 text-center shadow-sm shadow-slate-900/5">
       <InboxIcon className="mx-auto h-6 w-6 text-slate-400" />
-      <p className="mt-2 text-sm text-slate-600">No transfer requests match your filters.</p>
+      <p className="mt-2 text-sm text-slate-600">{message}</p>
       <div className="mt-4">
         <button onClick={onRefresh} className="rounded-2xl border border-slate-200 bg-white px-4 py-2 text-sm shadow-sm">Refresh</button>
       </div>
     </div>
+  );
+}
+
+function TransferSection({ id, title, dateLabel, rows, tone, onOpen }) {
+  const toneClass =
+    tone === "emerald"
+      ? "border-emerald-200 bg-emerald-50/60"
+      : tone === "amber"
+        ? "border-amber-200 bg-amber-50/60"
+        : "border-slate-200 bg-white/80";
+
+  return (
+    <section id={id} className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 sm:p-6 ${toneClass}`}>
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
+          <p className="text-sm text-slate-600">{dateLabel}</p>
+        </div>
+        <p className="text-sm font-medium text-slate-600">
+          {rows.length} student{rows.length === 1 ? "" : "s"}
+        </p>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white/70 p-6 text-sm text-slate-500">
+          No students in this section.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {rows.map((row) => (
+            <TransferCard key={row.id} row={row} onOpen={onOpen} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TransferCard({ row, onOpen }) {
+  return (
+    <article className={`rounded-3xl border p-4 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:p-6 ${statusCardClass(row.status)}`}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg font-semibold tracking-tight">
+              {row.student_name} <span className="text-slate-400">• Y{row.student_yg}</span>
+            </h3>
+            <StatusBadge status={row.status} />
+            {submittedAfter4pm(row.created_at) && (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                after 16:00
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-slate-600">
+            Requesting: <span className="font-medium text-slate-800">{row.school_requesting}</span> · Transfer date: {formatDate(row.date_of_transfer)}
+          </p>
+          {row.notes && <p className="text-sm text-slate-600 line-clamp-2">{row.notes}</p>}
+          {row.parent_name || row.parent_phone || row.parent_email ? (
+            <p className="text-xs text-slate-500">
+              Parent: {row.parent_name || "—"} {row.parent_phone ? `• ${row.parent_phone}` : ""} {row.parent_email ? `• ${row.parent_email}` : ""}
+            </p>
+          ) : null}
+          <p className="text-xs text-slate-500">
+            Registration: {describeAttended(row.attended)} · Outcome: {describeSuccessful(row.successful)}
+          </p>
+          <p className="text-xs text-slate-500">Workflow: {formatWorkflowStage(row)}</p>
+          {row.success_comment && <p className="text-xs text-slate-500">Outcome notes: {row.success_comment}</p>}
+          {row.date_time_accepted && row.status === "accepted" && (
+            <p className="text-xs text-emerald-700">
+              Accepted by {row.accepting_school} on {formatDateTime(row.date_time_accepted)}
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => onOpen(row)}
+            className="inline-flex items-center gap-2 rounded-2xl border border-slate-900/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-slate-900/10 transition active:scale-[0.99]"
+          >
+            <EyeIcon className="h-4 w-4" /> View
+          </button>
+        </div>
+      </div>
+    </article>
   );
 }
 
@@ -1015,16 +1094,41 @@ function canonicalRespondingSchool(name) {
   return "";
 }
 
+function getLocalDateKey(offsetDays = 0) {
+  const date = new Date();
+  date.setHours(12, 0, 0, 0);
+  date.setDate(date.getDate() + offsetDays);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function describeAttended(value) {
-  if (value === true) return "Attended";
-  if (value === false) return "Not attended";
+  if (value === true) return "✓ Present";
+  if (value === false) return "O Not present";
   return "Not recorded";
 }
 
 function describeSuccessful(value) {
-  if (value === true) return "Successful";
-  if (value === false) return "Not successful yet";
+  if (value === true) return "✓ Successful";
+  if (value === false) return "O Not successful";
   return "Not recorded";
+}
+
+function formatWorkflowStage(row) {
+  const stage = deriveWorkflowStage(row);
+  const labels = {
+    submitted: "Submitted",
+    accepted: "Accepted",
+    rejected: "Rejected",
+    arrived: "Arrived",
+    completed_successful: "Completed successfully",
+    completed_unsuccessful: "Completed not successful",
+    cancelled: "Cancelled",
+  };
+
+  return labels[stage] || "Submitted";
 }
 
 function formatDate(yyyyMmDd) {
@@ -1085,6 +1189,16 @@ function InboxIcon(props) {
     </svg>
   );
 }
+function ChartIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" {...props}>
+      <path d="M4 19h16" />
+      <path d="M7 16V9" />
+      <path d="M12 16V5" />
+      <path d="M17 16v-4" />
+    </svg>
+  );
+}
 function SearchIcon(props) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" {...props}>
@@ -1117,6 +1231,15 @@ function SpinnerIcon(props) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" {...props}>
       <circle cx="12" cy="12" r="9" opacity=".25" />
       <path d="M21 12a9 9 0 0 1-9 9" />
+    </svg>
+  );
+}
+function InfoIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 10v6" />
+      <path d="M12 7h.01" />
     </svg>
   );
 }

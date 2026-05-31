@@ -75,6 +75,12 @@ export default function Header() {
           >
             <InboxIcon className="h-4 w-4" /> Review
           </NavLink>
+          <NavLink
+            to="/transfer/analysis"
+            className={({ isActive }) => `${baseTab} ${isActive ? active : inactive}`}
+          >
+            <ChartIcon className="h-4 w-4" /> Analysis
+          </NavLink>
         </nav>
 
         {/* Right side auth (desktop) */}
@@ -134,6 +140,15 @@ export default function Header() {
             >
               <InboxIcon className="h-4 w-4" /> Review
             </NavLink>
+            <NavLink
+              to="/transfer/analysis"
+              className={({ isActive }) =>
+                `${baseTab} ${isActive ? active : inactive} w-full justify-start`
+              }
+              onClick={() => setOpen(false)}
+            >
+              <ChartIcon className="h-4 w-4" /> Analysis
+            </NavLink>
 
             {/* Auth actions (mobile) */}
             {user ? (
@@ -183,6 +198,17 @@ function InboxIcon(props) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" {...props}>
       <path d="M3 12l3-7h12l3 7v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7z" />
       <path d="M3 12h6l2 3h2l2-3h6" />
+    </svg>
+  );
+}
+
+function ChartIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" {...props}>
+      <path d="M4 19h16" />
+      <path d="M7 16V9" />
+      <path d="M12 16V5" />
+      <path d="M17 16v-4" />
     </svg>
   );
 }
